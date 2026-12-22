@@ -1,0 +1,34 @@
+{
+  "name": "jitcode",
+  "displayName": "JitCode",
+  "description": "在可信工作区中运行 JitCode 任务、审批操作并管理会话变更。",
+  "version": "0.1.0",
+  "publisher": "jitcode",
+  "engines": { "vscode": "^1.75.0" },
+  "main": "./extension.js",
+  "extensionKind": ["workspace"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": false },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "commands": [
+      { "command": "jitcode.start", "title": "开始任务", "category": "JitCode" },
+      { "command": "jitcode.cancel", "title": "取消任务", "category": "JitCode" },
+      { "command": "jitcode.diff", "title": "查看会话差异", "category": "JitCode" },
+      { "command": "jitcode.undo", "title": "撤销会话变更", "category": "JitCode" },
+      { "command": "jitcode.resume", "title": "继续会话", "category": "JitCode" }
+    ],
+    "configuration": {
+      "title": "JitCode",
+      "properties": {
+        "jitcode.pythonPath": {
+          "type": "string",
+          "scope": "machine",
+          "default": "python",
+          "description": "使用系统 PATH 中的 python，或填写已安装 jitcode 的可信 Python 解释器绝对路径，不含参数。"
+        }
+      }
+    }
+  }
+}
