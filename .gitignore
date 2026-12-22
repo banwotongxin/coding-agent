@@ -1,6 +1,12 @@
 JitRL/*
 /.env
 /.venv/
-/jitcode/__pycache__/
+/wsl-root/
+/.screenshots/
+/.trae/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
 /*.egg-info/
 Jericho/src/__pycache__/awm_agent.cpython-313.pyc
