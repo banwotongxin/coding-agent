@@ -62,18 +62,23 @@ def _noop():
 
 class Agent:
     def __init__(self, root, approve, emit, *, model=None, store=None, steps=32, learning=True,
-                 depth=0, max_depth=1, budget=None):
+                 depth=0, max_depth=1, budget=None, max_parallel=MAX_PARALLEL,
+                 result_limit=RESULT_LIMIT, event_bus=None):
         self.root = Path(root).resolve(strict=True)
         if not self.root.is_dir():
             raise ValueError('工作区必须是目录')
         self.model = model or Model()
         self.store = store or Store(self.root)
-        self.emit, self.approve = emit, approve
+        self.event_bus = event_bus
+        self.emit = event_bus.as_emit() if event_bus is not None else emit
+        self.approve = approve
         self.cancel = threading.Event()
         self.budget = budget or Budget(steps=steps)
         self.steps = self.budget.steps
         self.learning = learning
         self.depth, self.max_depth = depth, max_depth
+        self.max_parallel = max(1, int(max_parallel))
+        self.result_limit = max(500, int(result_limit))
 
     # ---- 会话变更 -------------------------------------------------------
     def change(self, sid, revert=False):
@@ -228,7 +233,7 @@ class Agent:
         for action in batch:
             emit('tool.started', name=action['name'])
         if len(batch) > 1:
-            with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, len(batch))) as pool:
+            with ThreadPoolExecutor(max_workers=min(self.max_parallel, len(batch))) as pool:
                 results = list(pool.map(lambda a: self._dispatch(task, a, emit), batch))
         else:
             results = [self._dispatch(task, batch[0], emit)]
@@ -245,8 +250,10 @@ class Agent:
                     task.mutated = True
             save()
             emit('tool.completed', name=name, ok=ok, output=text[:500])
-            if len(text) > RESULT_LIMIT:
-                text = text[:8000] + '\n[已截断，请分段读取]\n' + text[-4000:]
+            if len(text) > self.result_limit:
+                head = int(self.result_limit * 2 / 3)
+                tail = self.result_limit - head
+                text = text[:head] + '\n[已截断，请分段读取]\n' + text[-tail:]
             if note:
                 text += '\n' + note
             messages.append(dict(role='tool', tool_call_id=action['id'], content=text))

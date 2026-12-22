@@ -1,51 +1,22 @@
-"""项目隔离的会话与动作经验。"""
+"""动作经验检索与学习（迁移自原 memory.py，行为保持不变）。
+
+模块划分中归属 D 板块：后续由 D 在此演进奖励机制、参数特征与经验过期。
+"""
+from __future__ import annotations
+
 import hashlib
 import json
 import os
 import re
-import sqlite3
 from collections import defaultdict
-from pathlib import Path
+
+from .db import Database
 
 
-class Store:
-    def __init__(self, root: Path, path=None):
-        if path is None:
-            path = Path.home() / '.jitcode' / 'memory.sqlite3'
-        if str(path) != ':memory:':
-            path = Path(path).expanduser()
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        project = os.path.normcase(str(root.resolve()))
-        self.project = hashlib.sha256(os.fsencode(project)).hexdigest()
-        self.db = sqlite3.connect(path)
-        self.db.executescript('''
-            CREATE TABLE IF NOT EXISTS sessions (
-                id INTEGER PRIMARY KEY, project TEXT, sid TEXT, data TEXT,
-                UNIQUE(project, sid)
-            );
-            CREATE TABLE IF NOT EXISTS experience (
-                id INTEGER PRIMARY KEY, project TEXT, task TEXT, state TEXT,
-                trace TEXT, action TEXT, reward REAL, episode BLOB
-            );
-            CREATE INDEX IF NOT EXISTS experience_project ON experience(project, id);
-        ''')
-
-    def save(self, session_id: str, data: dict) -> None:
-        with self.db:
-            self.db.execute('INSERT OR REPLACE INTO sessions(project,sid,data) VALUES(?,?,?)',
-                            (self.project, session_id, json.dumps(data, ensure_ascii=False)))
-
-    def load(self, session_id: str) -> dict:
-        row = self.db.execute('SELECT data FROM sessions WHERE project=? AND sid=?',
-                              (self.project, session_id)).fetchone()
-        if row is None:
-            raise ValueError(f'会话不存在: {session_id}')
-        return json.loads(row[0])
-
-    def recent(self) -> list[str]:
-        rows = self.db.execute('SELECT sid FROM sessions WHERE project=? ORDER BY id DESC LIMIT 10',
-                               (self.project,))
-        return [row[0] for row in rows]
+class Experience:
+    def __init__(self, database: Database, project: str):
+        self.database = database
+        self.project = project
 
     def _features(self, text: str) -> set[str]:
         key = bytes.fromhex(self.project)
@@ -68,9 +39,12 @@ class Store:
             reward = 0.7 * (1 if verified else -1) + 0.3 * (1 if step['ok'] else -1)
             rows.append((self.project, tokens, json.dumps(sorted(state)), json.dumps(trace),
                          step['name'], reward, episode))
-        with self.db:
-            self.db.executemany('''INSERT INTO experience
-                (project,task,state,trace,action,reward,episode) VALUES(?,?,?,?,?,?,?)''', rows)
+        with self.database.lock, self.database.conn:
+            self.database.conn.executemany(
+                '''INSERT INTO experience
+                   (project,task,state,trace,action,reward,episode) VALUES(?,?,?,?,?,?,?)''',
+                rows,
+            )
 
     @staticmethod
     def _similarity(left, right):
@@ -90,8 +64,12 @@ class Store:
         if not tokens:
             return {}
         state, trace = self._context(history)
-        rows = self.db.execute('''SELECT task,state,trace,action,reward,episode
-            FROM experience WHERE project=? ORDER BY id DESC LIMIT 2000''', (self.project,))
+        with self.database.lock:
+            rows = self.database.conn.execute(
+                '''SELECT task,state,trace,action,reward,episode
+                   FROM experience WHERE project=? ORDER BY id DESC LIMIT 2000''',
+                (self.project,),
+            ).fetchall()
         best = {}
         for t, s, h, action, reward, episode in rows:
             relevance = self._similarity(tokens, set(json.loads(t)))
