@@ -5,7 +5,7 @@ import threading
 import uuid
 from queue import Empty, Queue
 
-from .core import Agent
+from .agent import Agent
 
 
 def serve(options):

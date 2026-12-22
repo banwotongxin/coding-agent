@@ -4,7 +4,8 @@ import re
 import sys
 from pathlib import Path
 
-from .core import Agent
+from .agent import Agent
+from .agent.planner import MARKS
 
 HELP = '/ask 只读 | /agent 编辑 | /new 新会话 | /sessions 历史 | /resume ID 恢复 | /diff 差异 | /undo 撤销会话编辑 | /exit 退出'
 
@@ -35,6 +36,21 @@ def cli(opts):
             print('\n执行', clean(data['name']), flush=True)
         elif event == 'tool.completed' and not data['ok']:
             print(clean(data['output']))
+        elif event == 'plan.updated':
+            streamed = False
+            print('\n计划：')
+            for i, item in enumerate(data['items'], 1):
+                print(f'  {i}. {MARKS.get(item["status"], "[?]")} {clean(item["title"])}')
+        elif event == 'agent.notice':
+            streamed = False
+            print('\n[提示]', clean(data['text']), flush=True)
+        elif event == 'subagent.started':
+            streamed = False
+            print(f'\n子智能体（{clean(data["role"])}）开始：{clean(data["task"])}', flush=True)
+        elif event == 'subagent.tool':
+            print(f'  · {clean(data["name"])}' + ('' if data['ok'] else '（失败）'), flush=True)
+        elif event == 'subagent.completed':
+            print(f'子智能体（{clean(data["role"])}）' + ('完成' if data['ok'] else '未完成'), flush=True)
 
     agent = Agent(opts.root, approve, emit, steps=opts.steps, learning=not opts.no_memory)
     if not opts.prompt:

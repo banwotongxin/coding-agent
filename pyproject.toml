@@ -11,5 +11,5 @@ dependencies = []
 [project.scripts]
 jitcode = "jitcode.__main__:main"
 
-[tool.setuptools]
-packages = ["jitcode"]
+[tool.setuptools.packages.find]
+include = ["jitcode*"]
