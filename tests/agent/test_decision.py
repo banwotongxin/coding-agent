@@ -1,6 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
+from jitcode.agent import Budget
 from jitcode.agent.decision import REPEAT_NOTE, Guard, finish_nudge
 from jitcode.agent.planner import Plan
 from jitcode.agent.verifier import Verifier
@@ -52,13 +53,20 @@ class GuardTest(unittest.TestCase):
             guard.before([plan], [])
             self.assertEqual(guard.after(plan, True), '')
 
+    def test_duplicate_calls_in_same_batch_are_stopped(self):
+        read = act('read_file', path='a.py')
+        with self.assertRaisesRegex(RuntimeError, '陷入循环'):
+            Guard().before([read, read, read, read], [])
+        Guard().before([read, read, read], [])
+
 
 class FinishNudgeTest(unittest.TestCase):
-    def task(self, tests=None, mutated=False, readonly=False, plan=None):
+    def task(self, tests=None, mutated=False, readonly=False, plan=None, used_steps=0, max_steps=32):
         verifier = Verifier()
         verifier.tests = tests
         return SimpleNamespace(verifier=verifier, mutated=mutated, readonly=readonly,
-                               plan=Plan(plan), nudged=set())
+                               plan=Plan(plan), nudged=set(),
+                               history=[{}] * used_steps, budget=Budget(steps=max_steps))
 
     def test_no_nudge_for_clean_finish(self):
         self.assertIsNone(finish_nudge(self.task()))
@@ -74,6 +82,13 @@ class FinishNudgeTest(unittest.TestCase):
 
     def test_readonly_skips_verification_nudge(self):
         self.assertIsNone(finish_nudge(self.task(mutated=True, readonly=True)))
+
+    def test_exhausted_steps_skips_tool_nudges_but_keeps_plan_nudge(self):
+        self.assertIsNone(finish_nudge(self.task(tests=False, used_steps=2, max_steps=2)))
+        self.assertIsNone(finish_nudge(self.task(mutated=True, used_steps=2, max_steps=2)))
+        plan_task = self.task(mutated=True, used_steps=2, max_steps=2,
+                              plan=[{'title': '收尾', 'status': 'pending'}])
+        self.assertIn('收尾', finish_nudge(plan_task))
 
 
 if __name__ == '__main__':

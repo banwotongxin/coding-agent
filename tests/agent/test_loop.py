@@ -5,6 +5,7 @@ import unittest
 
 from jitcode.agent import Agent
 from jitcode.agent.decision import REPEAT_NOTE
+from jitcode.agent.loop import RESULT_LIMIT
 from jitcode.runtime import Runtime
 
 from .helpers import AgentCase, call, say
@@ -147,6 +148,34 @@ class LoopTest(AgentCase):
         sid = self.names('session.started')[-1]['session_id']
         self.agent([say('新任务')]).run('任务二', sid)
         self.assertNotIn('当前计划', self.model.calls[0]['messages'][0]['content'])
+
+    def test_change_diff_and_undo(self):
+        edit = ('edit_file', {'path': 'a.py', 'old': 'A = 1', 'new': 'A = 42'})
+        self.agent([call(edit), say('改完了'), say('无测试')]).run('改 A')
+        sid = self.names('session.started')[-1]['session_id']
+        agent = self.agent([])
+        diff = agent.change(sid, revert=False)
+        self.assertIn('-A = 1', diff)
+        self.assertIn('+A = 42', diff)
+        msg = agent.change(sid, revert=True)
+        self.assertIn('已撤销 1 个文件', msg)
+        self.assertEqual((self.root / 'a.py').read_text(), 'A = 1\n')
+        self.assertEqual(agent.change(sid, revert=False), '')
+        self.assertIn('用户请求撤销', self.store.load(sid)['dialog'][-1])
+
+    def test_large_tool_output_is_truncated(self):
+        (self.root / 'big.txt').write_text('z' * (RESULT_LIMIT + 3000), encoding='utf-8')
+        self.agent([call(('read_file', {'path': 'big.txt'})), say('读完了')]).run('读大文件')
+        content = tool_messages(self.model.calls[1]['messages'])[0]['content']
+        self.assertIn('[已截断，请分段读取]', content)
+        self.assertLess(len(content), RESULT_LIMIT + 100)
+
+    def test_edit_at_step_limit_does_not_nudge_for_more_tools(self):
+        edit = ('edit_file', {'path': 'a.py', 'old': 'A = 1', 'new': 'A = 2'})
+        result = self.agent([call(edit), say('改好了，步数已用尽')], steps=1).run('改 A')
+        self.assertEqual(self.names('agent.notice'), [])
+        self.assertTrue(result.endswith('[未运行有效验证]'))
+        self.assertEqual(self.session()['status'], 'finished')
 
 
 if __name__ == '__main__':

@@ -266,7 +266,7 @@ class Agent:
             if name == 'delegate':
                 if not self._can_delegate():
                     raise PermissionError('子智能体不能再委派')
-                return delegate(self, args, emit)
+                return delegate(self, args, emit, parent_task=task)
             return task.runtime.execute(name, args)
         except (OSError, ValueError, TypeError, KeyError, RuntimeError) as exc:
             return {'ok': False, 'output': str(exc)}

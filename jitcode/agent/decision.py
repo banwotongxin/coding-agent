@@ -32,13 +32,16 @@ class Guard:
         self.seen: Counter = Counter()
 
     def before(self, batch: list[dict], history: list[dict]) -> None:
+        pending: Counter = Counter()
         for action in batch:
             name = action['name']
             if name in AGENT_TOOLS:
                 continue
             if len(history) >= 3 and all(h['name'] == name and not h['ok'] for h in history[-3:]):
                 raise RuntimeError(f'{name} 连续失败三次，停止重试')
-            if self.seen[_key(action)] + 1 >= REPEAT_STOP:
+            key = _key(action)
+            pending[key] += 1
+            if self.seen[key] + pending[key] >= REPEAT_STOP:
                 raise RuntimeError(f'{name} 以相同参数重复调用 {REPEAT_STOP} 次，判定陷入循环，停止执行')
 
     def after(self, action: dict, ok: bool) -> str:
@@ -57,11 +60,12 @@ class Guard:
 def finish_nudge(task) -> str | None:
     """模型准备结束时检查一次性提醒条件，返回需要追加给模型的提示。"""
     tests = task.verifier.tests
-    if tests is False and 'tests' not in task.nudged:
+    has_steps = len(task.history) < task.budget.steps
+    if has_steps and tests is False and 'tests' not in task.nudged:
         task.nudged.add('tests')
         return ('最近一次 run_tests 未通过。请根据失败信息继续修复并重新验证；'
                 '若确实无法修复，请说明原因和剩余问题后再结束。')
-    if not task.readonly and task.mutated and tests is None and 'verify' not in task.nudged:
+    if has_steps and not task.readonly and task.mutated and tests is None and 'verify' not in task.nudged:
         task.nudged.add('verify')
         return ('本次任务修改了工作区，但修改后尚未用 run_tests 运行相关测试。'
                 '请运行真实的相关测试；若项目确实没有可运行的测试，请说明原因后再结束。')

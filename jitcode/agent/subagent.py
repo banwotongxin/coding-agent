@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import time
+
 from ..runtime import Runtime
 from .prompts import ROLE_PROMPTS
 
@@ -30,7 +32,7 @@ DELEGATE_TOOL = {
 }
 
 
-def delegate(parent, args: dict, emit) -> dict:
+def delegate(parent, args: dict, emit, parent_task=None) -> dict:
     """在当前线程同步运行子智能体。emit 为父任务的事件函数，用于累计 token。"""
     from .loop import Agent, Budget, Task  # 避免循环导入
 
@@ -42,6 +44,18 @@ def delegate(parent, args: dict, emit) -> dict:
     if role not in ROLE_PROMPTS:
         raise ValueError('role 必须是 ' + '/'.join(sorted(ROLE_PROMPTS)))
 
+    child_budget = Budget(steps=12, tokens=80000, seconds=600)
+    if parent_task is not None:
+        remaining_tokens = parent_task.budget.tokens - parent_task.tokens
+        remaining_seconds = parent_task.budget.seconds - (time.monotonic() - parent_task.start)
+        if remaining_tokens <= 0 or remaining_seconds <= 0:
+            return {'ok': False, 'output': '父任务剩余预算不足，无法启动子智能体', 'steps': 0}
+        child_budget = Budget(
+            steps=child_budget.steps,
+            tokens=min(child_budget.tokens, remaining_tokens),
+            seconds=min(child_budget.seconds, remaining_seconds),
+        )
+
     def child_emit(event, **params):
         if event == 'usage':
             emit('usage', **params)
@@ -52,7 +66,7 @@ def delegate(parent, args: dict, emit) -> dict:
     child = Agent(parent.root, lambda _description: False, child_emit,
                   model=parent.model, store=parent.store, learning=False,
                   depth=parent.depth + 1, max_depth=parent.max_depth,
-                  budget=Budget(steps=12, tokens=80000, seconds=600))
+                  budget=child_budget)
     child.cancel = parent.cancel
     task = Task(prompt=text.strip(), readonly=True, previous='',
                 runtime=Runtime(parent.root, child.approve, parent.cancel, True),
