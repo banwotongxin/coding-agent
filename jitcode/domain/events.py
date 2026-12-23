@@ -10,5 +10,11 @@ EVENT_CONTEXT_BUILT = "context.built"
 EVENT_RETRIEVAL_UNAVAILABLE = "retrieval.unavailable"
 EVENT_TOOL_STARTED = "tool.started"
 EVENT_TOOL_COMPLETED = "tool.completed"
+EVENT_PLAN_UPDATED = "plan.updated"
+EVENT_AGENT_NOTICE = "agent.notice"
+EVENT_TASK_FINISHED = "task.finished"
+EVENT_SUBAGENT_STARTED = "subagent.started"
+EVENT_SUBAGENT_TOOL = "subagent.tool"
+EVENT_SUBAGENT_COMPLETED = "subagent.completed"
 
 EventCallback = Callable[..., None]
