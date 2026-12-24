@@ -43,7 +43,7 @@ from ..domain.events import (
     EVENT_TOOL_STARTED,
     EVENT_USAGE,
 )
-from ..learning import ContextExperimentStore, LearnedContextStrategy, Store
+from ..learning import ContextExperimentStore, LearnedContextStrategy, LearningPolicy, Store
 from ..llm import Model, ModelProfile
 from ..runtime import Runtime
 from .decision import (
@@ -184,6 +184,8 @@ class Agent:
         self.emit, self.approve = emit, approve
         self.cancel = threading.Event()
         self.learning = learning
+        self.policy: LearningPolicy = getattr(self.store, "policy", None) or LearningPolicy()
+        self.memory_enabled = bool(self.learning and self.policy.enabled)
         self.depth, self.max_depth = depth, max_depth
         self.max_parallel = max(1, int(max_parallel))
         self.auto_review = _env_flag("JITCODE_AUTO_REVIEW", False) if auto_review is None else bool(auto_review)
@@ -204,11 +206,11 @@ class Agent:
             and not _env_flag("JITCODE_DISABLE_B2", False)
         )
 
-        # 上下文级 JitRL 插件受 --no-memory 与显式实验开关双重约束
+        # 上下文级 JitRL 插件受 --no-memory、消融策略开关与显式实验开关多重约束
         b3_flag = _env_flag("JITCODE_ENABLE_B3", False)
         allow_switch = _env_flag("JITCODE_ALLOW_B3_SWITCH", False)
         self.context_exp_store: ContextExperimentStore | None = None
-        if self.learning and b3_flag and self.depth == 0:
+        if self.memory_enabled and b3_flag and self.depth == 0:
             try:
                 self.context_exp_store = ContextExperimentStore(
                     workspace_id=self.store.project,
@@ -219,29 +221,39 @@ class Agent:
 
         self.default_strategy = os.getenv("JITCODE_CONTEXT_STRATEGY", "fixed").strip().lower() or "fixed"
         self.learned_strategy = (
-            LearnedContextStrategy(self.context_exp_store, allow_online_switch=allow_switch)
-            if (self.learning and b3_flag and self.depth == 0)
+            LearnedContextStrategy(
+                self.context_exp_store,
+                allow_online_switch=allow_switch,
+                audit=getattr(self.store, "audit", None),
+                policy=self.policy,
+            )
+            if (self.memory_enabled and b3_flag and self.depth == 0)
             else None
         )
 
     def change(self, sid: str, revert: bool = False) -> str:
         data = self.store.load(sid)
         rt = Runtime(self.root, self.approve, self.cancel, False)
-        rt.changes = data["changes"]
-        if not revert:
-            return rt.diff()
         try:
-            return rt.undo()
+            rt.changes = data["changes"]
+            if not revert:
+                return rt.diff()
+            try:
+                return rt.undo()
+            finally:
+                data["changes"] = rt.changes
+                data["dialog"].append("用户请求撤销，重新检查文件状态。")
+                self.store.save(sid, data)
         finally:
-            data["changes"] = rt.changes
-            data["dialog"].append("用户请求撤销，重新检查文件状态。")
-            self.store.save(sid, data)
+            rt.cleanup()
 
     def run(self, prompt: str, sid: str | None = None, readonly: bool = False) -> str:
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
             raise ValueError(f"请输入 1 至 {MAX_PROMPT} 字符的任务")
         data = self.store.load(sid) if sid else {"dialog": [], "changes": {}}
         sid = sid or uuid.uuid4().hex
+        if self.learned_strategy is not None:
+            self.learned_strategy.session_id = sid
         self.emit(EVENT_SESSION_STARTED, session_id=sid)
 
         rt = Runtime(self.root, self.approve, self.cancel, readonly)
@@ -290,8 +302,14 @@ class Agent:
                     "error": verdict,
                 }
             data["dialog"].append(answer[:4000] + "\n" + verdict)
-            if self.learning and task.history and task.tests is not None:
-                self.store.learn(prompt, task.history, task.tests)
+            if self.memory_enabled and task.history and task.tests is not None:
+                self.store.learn(
+                    prompt,
+                    task.history,
+                    task.tests,
+                    sid=sid,
+                    model_version=self.model_profile.model_name,
+                )
             result = TaskResult(
                 status=status,
                 verified=verified,
@@ -328,8 +346,14 @@ class Agent:
                 ("任务已取消：" if is_cancelled else "上次未完成，重新检查工作区：") + str(exc)[:500]
             )
             # 用户取消属于主动终止，不写入负面经验奖励。
-            if self.learning and not is_cancelled and task.tests is False:
-                self.store.learn(prompt, task.history, False)
+            if self.memory_enabled and not is_cancelled and task.tests is False:
+                self.store.learn(
+                    prompt,
+                    task.history,
+                    False,
+                    sid=sid,
+                    model_version=self.model_profile.model_name,
+                )
             result = TaskResult(
                 status=status,
                 verified=False,
@@ -349,8 +373,9 @@ class Agent:
         finally:
             if retriever is not None:
                 retriever.close()
+            rt.cleanup()
             save()
-            if self.learning and self.context_exp_store is not None:
+            if self.memory_enabled and self.context_exp_store is not None:
                 try:
                     self.context_exp_store.record_outcome(
                         sid,
@@ -418,7 +443,11 @@ class Agent:
         while True:
             self._check(task)
             budget_notice = self._budget_notice(task, emit_hook)
-            hints = self.store.hints(task.prompt, task.history) if self.learning else ""
+            hints = (
+                self.store.hints(task.prompt, task.history, sid=task.sid, step=len(task.history))
+                if self.memory_enabled
+                else ""
+            )
             mode_instruction = self._mode_instruction(task, budget_notice)
 
             if self.context_mode == "b0" or task.tracker is None:
@@ -535,8 +564,11 @@ class Agent:
             except (TypeError, ValueError):
                 args = None
             candidates.append(dict(name=fn["name"], args=args, id=call["id"]))
-        if self.learning and len(candidates) > 1 and all(c["name"] in READ_TOOLS for c in candidates):
-            candidates = self.store.rank(task.prompt, task.history, candidates)
+        # D3/D4：是否可重排、批次是否全部为只读白名单、策略档位与审计均由 Store.rank 统一裁决。
+        if self.memory_enabled and len(candidates) > 1:
+            candidates = self.store.rank(
+                task.prompt, task.history, candidates, sid=task.sid, step=len(task.history)
+            )
         return candidates
 
     @staticmethod
@@ -605,10 +637,25 @@ class Agent:
 
             extra_notes: list[str] = [note] if note else []
             if name not in AGENT_TOOLS:
-                preview_raw = pack(result)[:500]
-                entry: dict[str, Any] = dict(name=name, ok=ok, output=preview_raw)
+                raw_out = str(result.get("output", ""))
+                highlights = str(result.get("stream_highlights", "")).strip()
+                combined_out = (
+                    (raw_out[-1600:] + "\n" + highlights[-800:]).strip()
+                    if highlights
+                    else raw_out[-2048:]
+                ) or pack(result)[:500]
+                entry: dict[str, Any] = dict(
+                    name=name,
+                    ok=ok,
+                    output=combined_out,
+                    args=args if isinstance(args, dict) else {},
+                )
+                if "exit_code" in result:
+                    entry["exit_code"] = result.get("exit_code")
                 if not ok:
                     entry["error_code"] = error_code
+                    if error_code in ("user_denied", "permission_denied") or result.get("denied"):
+                        entry["denied"] = True
                 task.history.append(entry)
                 if not ok:
                     fhint = task.guard.failure_hint(name, task.history, error_code)
@@ -711,7 +758,7 @@ class Agent:
                 retrieved_chunks=retrieved_snippets,
                 history=task.history,
                 previous_summary=task.previous_summary,
-                memory_hints=hints if self.learning else "",
+                memory_hints=hints if self.memory_enabled else "",
                 active_constraints=task.tracker.active_constraints,
                 workspace_reader=task.runtime,
                 model_profile=self.model_profile,
@@ -732,7 +779,7 @@ class Agent:
                     continue
                 raise
 
-            if self.learning and self.context_exp_store is not None and built.decision_trace is not None:
+            if self.memory_enabled and self.context_exp_store is not None and built.decision_trace is not None:
                 try:
                     self.context_exp_store.record_trace(
                         task_id=task.sid,

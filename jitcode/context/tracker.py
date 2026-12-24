@@ -40,9 +40,11 @@ class EvidenceTracker:
         ok = bool(result.get("ok", False))
         args = tool_args if isinstance(tool_args, dict) else {}
 
-        if tool_name in ("edit_file", "write_file") and ok:
+        if tool_name in ("edit_file", "write_file", "delete_file", "rename_file") and ok:
             edited_path = normalize_rel_path(str(args.get("path", "")))
             self._invalidate_path(edited_path)
+            if tool_name == "rename_file":
+                self._invalidate_path(normalize_rel_path(str(args.get("new_path", ""))))
             # 代码已修改，修改前的失败断言降级为历史动因，等待复测结果决定当前状态
             self._demote_previous_test_failures()
         elif tool_name == "run_command" and ok:

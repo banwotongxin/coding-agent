@@ -14,9 +14,19 @@ import posixpath
 from collections import Counter
 from typing import Any
 
-READ_TOOLS = frozenset({"list_dir", "search", "read_file"})
+READ_TOOLS = frozenset({
+    "list_dir",
+    "search",
+    "read_file",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "git_show",
+    "sandbox_status",
+})
 PARALLEL_TOOLS = READ_TOOLS | frozenset({"delegate"})
-MUTATING = frozenset({"edit_file", "write_file", "run_command"})
+_FILE_WRITE_TOOLS = frozenset({"edit_file", "write_file", "delete_file", "rename_file"})
+MUTATING = _FILE_WRITE_TOOLS | frozenset({"run_command"})
 AGENT_TOOLS = frozenset({"update_plan"})
 
 REPEAT_WARN = 2
@@ -48,7 +58,7 @@ def _under(file_path: str, base: str) -> bool:
 def _target_key(action: dict[str, Any]) -> tuple[str, str]:
     name = action["name"]
     args = action.get("args") if isinstance(action.get("args"), dict) else {}
-    if name in ("edit_file", "write_file", "read_file", "list_dir", "search", "git_diff"):
+    if name in ("edit_file", "write_file", "delete_file", "rename_file", "read_file", "list_dir", "search", "git_diff"):
         return name, _norm_path(args.get("path"))
     return name, _args_json(args)
 
@@ -135,7 +145,7 @@ class Guard:
                 continue
             target = _target_key(action)
             if target in self.denied_targets or (
-                name in ("edit_file", "write_file") and target[1] in self.denied_paths
+                name in _FILE_WRITE_TOOLS and target[1] in self.denied_paths
             ):
                 raise RuntimeError(f"{name} 目标此前已被用户拒绝，停止重试以避免绕过授权")
             count = _consecutive_failures(name, history)
@@ -162,10 +172,16 @@ class Guard:
             # 成功后清空最近错误，防止后续取消/预算超限时误报历史偶发错误。
             self.last_error_code = ""
             self.last_error_tool = ""
-            if name in ("edit_file", "write_file"):
+            if name in _FILE_WRITE_TOOLS:
                 args = action.get("args") if isinstance(action.get("args"), dict) else {}
                 path = _norm_path(args.get("path"))
                 self.file_versions[path] = self.file_versions.get(path, 0) + 1
+                if name == "rename_file":
+                    new_path = _norm_path(args.get("new_path"))
+                    self.file_versions[new_path] = self.file_versions.get(new_path, 0) + 1
+                    self.workspace_version += 1
+                elif name == "delete_file":
+                    self.workspace_version += 1
                 self.global_version += 1
                 return ""
             if name == "run_command":
@@ -185,7 +201,7 @@ class Guard:
         if code == "user_denied":
             target = _target_key(action)
             self.denied_targets.add(target)
-            if name in ("edit_file", "write_file"):
+            if name in _FILE_WRITE_TOOLS:
                 self.denied_paths.add(target[1])
             notes.append(USER_DENIED_NOTE)
         elif code == "permission_denied":

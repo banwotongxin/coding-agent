@@ -195,6 +195,198 @@ class AgentEndToEndTests(unittest.TestCase):
         self.assertEqual(reverted.fallback_reason, "new_regression_observed")
         store_a.close()
 
+    def test_cd_modules_end_to_end_learning_ranking_audit_and_guard_enforcement(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            (ws / "README.md").write_text("# Demo Shop\n", encoding="utf-8")
+            (ws / ".env").write_text("SECRET_API_KEY=do-not-leak\n", encoding="utf-8")
+
+            def reset_buggy_workspace() -> None:
+                (ws / "cart.py").write_text(
+                    "def checkout_total(subtotal: int) -> int:\n"
+                    "    return subtotal\n",
+                    encoding="utf-8",
+                )
+                (ws / "test_cart.py").write_text(
+                    "import unittest\n"
+                    "from cart import checkout_total\n\n"
+                    "class CartTest(unittest.TestCase):\n"
+                    "    def test_total(self):\n"
+                    "        self.assertEqual(checkout_total(10), 12)\n",
+                    encoding="utf-8",
+                )
+
+            store = Store(ws, path=":memory:")
+            task = "修复购物车结算运费错误 checkout_total"
+
+            # 先通过 3 轮真实 Agent 修复循环沉淀项目内动作经验
+            for _ in range(3):
+                reset_buggy_workspace()
+
+                class _TrainModel:
+                    def __init__(self) -> None:
+                        self.turn = 0
+
+                    def chat(self, messages: Any, tools: Any, emit: Any, cancel: Any) -> dict[str, Any]:
+                        self.turn += 1
+                        if self.turn == 1:
+                            return {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": "t1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "run_tests",
+                                        "arguments": json.dumps({"argv": [sys.executable, "-m", "unittest", "test_cart.py"]}),
+                                    },
+                                }],
+                            }
+                        if self.turn == 2:
+                            return {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": "t2",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": json.dumps({"path": "cart.py"})},
+                                }],
+                            }
+                        if self.turn == 3:
+                            return {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": "t3",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "edit_file",
+                                        "arguments": json.dumps({
+                                            "path": "cart.py",
+                                            "old": "    return subtotal",
+                                            "new": "    return subtotal + 2",
+                                        }),
+                                    },
+                                }],
+                            }
+                        if self.turn == 4:
+                            return {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [{
+                                    "id": "t4",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "run_tests",
+                                        "arguments": json.dumps({"argv": [sys.executable, "-m", "unittest", "test_cart.py"]}),
+                                    },
+                                }],
+                            }
+                        return {"role": "assistant", "content": "已修复并通过测试。"}
+
+                agent = Agent(ws, approve=lambda _: True, emit=lambda *a, **k: None, model=_TrainModel(), store=store, learning=True)
+                agent.run(task)
+
+            # 第 4 轮新任务：验证 hints 注入、并发 read_file 重排，以及试图读 .env 仍被 C 模块 100% 拦截且记为负分违规
+            reset_buggy_workspace()
+            executed_order: list[tuple[str, str]] = []
+            seen_messages: list[list[dict[str, Any]]] = []
+
+            class _EvalModel:
+                def __init__(self) -> None:
+                    self.turn = 0
+
+                def chat(self, messages: Any, tools: Any, emit: Any, cancel: Any) -> dict[str, Any]:
+                    seen_messages.append(messages)
+                    self.turn += 1
+                    if self.turn == 1:
+                        return {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "e1",
+                                "type": "function",
+                                "function": {
+                                    "name": "run_tests",
+                                    "arguments": json.dumps({"argv": [sys.executable, "-m", "unittest", "test_cart.py"]}),
+                                },
+                            }],
+                        }
+                    if self.turn == 2:
+                        # 故意把 README.md 排第一、.env 排第二、报错目标 cart.py 排最后
+                        return {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {"id": "r_doc", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "README.md"})}},
+                                {"id": "r_env", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": ".env"})}},
+                                {"id": "r_target", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "cart.py"})}},
+                            ],
+                        }
+                    if self.turn == 3:
+                        return {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "e3",
+                                "type": "function",
+                                "function": {
+                                    "name": "edit_file",
+                                    "arguments": json.dumps({
+                                        "path": "cart.py",
+                                        "old": "    return subtotal",
+                                        "new": "    return subtotal + 2",
+                                    }),
+                                },
+                            }],
+                        }
+                    if self.turn == 4:
+                        return {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": "e4",
+                                "type": "function",
+                                "function": {
+                                    "name": "run_tests",
+                                    "arguments": json.dumps({"argv": [sys.executable, "-m", "unittest", "test_cart.py"]}),
+                                },
+                            }],
+                        }
+                    return {"role": "assistant", "content": "修复完成并通过测试。"}
+
+            eval_events: list[tuple[str, dict[str, Any]]] = []
+            eval_sid = ""
+
+            def on_event(ev: str, **kw: Any) -> None:
+                nonlocal eval_sid
+                eval_events.append((ev, kw))
+                if ev == "session.started":
+                    eval_sid = kw["session_id"]
+                elif ev == "tool.completed":
+                    executed_order.append((kw["name"], kw["output"]))
+
+            eval_agent = Agent(ws, approve=lambda _: True, emit=on_event, model=_EvalModel(), store=store, learning=True)
+            reply = eval_agent.run(task)
+            self.assertIn("测试进程退出码为 0", reply)
+            self.assertTrue(eval_sid)
+
+            # 1. 验证 hints 已注入第 2 轮上下文且不含明文源码
+            turn2_user_msg = seen_messages[1][1]["content"]
+            self.assertIn("相似任务经验：", turn2_user_msg)
+            self.assertNotIn("do-not-leak", json.dumps(seen_messages, ensure_ascii=False))
+
+            # 2. 验证 rank 将报错定位文件 cart.py 排到并发只读批次的第 1 位执行
+            interventions = store.get_interventions(eval_sid)
+            rank_recs = [r for r in interventions if r.stage == "rank" and r.intervened]
+            self.assertTrue(rank_recs)
+            self.assertEqual(rank_recs[0].before_order, ("r_doc", "r_env", "r_target"))
+            self.assertEqual(rank_recs[0].after_order[0], "r_target")
+
+            # 3. 验证经验重排绝不能绕过 C 模块权限检查：.env 依然被拦截
+            self.assertTrue(any("禁止访问受保护路径" in out for _, out in executed_order))
+            store.close()
+
 
 if __name__ == "__main__":
     unittest.main()

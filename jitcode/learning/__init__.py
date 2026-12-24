@@ -1,21 +1,80 @@
-"""JitRL 学习域子包：动作经验重排与可选的上下文策略扩展插件。"""
-from .action_memory import ActionExperienceStore, Store
+"""JitRL 学习域子包：脱敏特征、多维奖励、动作经验重排、上下文策略与干预审计。"""
+from .action_memory import ActionExperienceStore, AdvantageResult, Store
+from .audit import (
+    POLICY_CONTEXT_ONLY,
+    POLICY_FULL,
+    POLICY_HINTS_ONLY,
+    POLICY_MODES,
+    POLICY_OFF,
+    POLICY_RANK_ONLY,
+    InterventionLog,
+    InterventionRecord,
+    LearningPolicy,
+)
 from .context_bandit import (
     CANDIDATE_TEMPLATES,
     ContextExperimentStore,
     LearnedContextStrategy,
     TemplateEvaluation,
     compute_state_similarity,
+    context_reward,
     nonempty_jaccard,
+)
+from .features import (
+    FEATURE_VERSION,
+    READONLY_TOOLS,
+    ACTION_LABELS,
+    action_base,
+    action_label,
+    extract_action_signature,
+    extract_action_role,
+    extract_error_files,
+    extract_tokens,
+    weighted_trace_similarity,
+)
+from .reward import (
+    DISCOUNT_GAMMA,
+    classify_step,
+    compute_episode_rewards,
+    compute_step_reward,
+    context_reward as compute_context_reward,
+    is_valid_test_diagnostic,
 )
 
 __all__ = [
+    "ACTION_LABELS",
     "ActionExperienceStore",
+    "AdvantageResult",
     "CANDIDATE_TEMPLATES",
     "ContextExperimentStore",
+    "DISCOUNT_GAMMA",
+    "FEATURE_VERSION",
+    "InterventionLog",
+    "InterventionRecord",
     "LearnedContextStrategy",
+    "LearningPolicy",
+    "POLICY_CONTEXT_ONLY",
+    "POLICY_FULL",
+    "POLICY_HINTS_ONLY",
+    "POLICY_MODES",
+    "POLICY_OFF",
+    "POLICY_RANK_ONLY",
+    "READONLY_TOOLS",
     "Store",
     "TemplateEvaluation",
+    "action_base",
+    "action_label",
+    "classify_step",
+    "compute_context_reward",
+    "compute_episode_rewards",
     "compute_state_similarity",
+    "compute_step_reward",
+    "context_reward",
+    "extract_action_role",
+    "extract_action_signature",
+    "extract_error_files",
+    "extract_tokens",
+    "is_valid_test_diagnostic",
     "nonempty_jaccard",
+    "weighted_trace_similarity",
 ]

@@ -20,20 +20,36 @@ from ..domain.ports import (
     ContextStrategyPort,
     StrategyDecision,
 )
+from .audit import (
+    REASON_ADVANTAGE_MATCHED,
+    REASON_ONLINE_SWITCH_DISABLED,
+    REASON_POLICY_DISABLED,
+    REASON_STORE_ERROR,
+    STAGE_CONTEXT,
+    InterventionLog,
+    InterventionRecord,
+    LearningPolicy,
+)
+from .features import nonempty_jaccard
+from .reward import context_reward
 
 CANDIDATE_TEMPLATES = ("error_first", "coverage_first")
 SIMILARITY_THRESHOLD = 0.70
 DEFAULT_K = 20
 MIN_EFFECTIVE_N = 5.0
 MIN_ADVANTAGE = 0.02
+MIN_WIN_RATE = 0.50
+BOOTSTRAP_REPEATS = 2000
 
-
-def nonempty_jaccard(left: set[str], right: set[str]) -> float | None:
-    """空集合不视为匹配（返回 None 以触发缺失特征权重归一化）。"""
-    if not left or not right:
-        return None
-    union = left | right
-    return len(left & right) / len(union) if union else None
+__all__ = [
+    "CANDIDATE_TEMPLATES",
+    "ContextExperimentStore",
+    "LearnedContextStrategy",
+    "TemplateEvaluation",
+    "compute_state_similarity",
+    "nonempty_jaccard",
+    "context_reward",
+]
 
 
 def compute_state_similarity(left: dict[str, Any], right: dict[str, Any]) -> float:
@@ -278,6 +294,63 @@ class ContextExperimentStore:
                 ),
             )
 
+    def record_paired_runs(
+        self,
+        *,
+        experiment_id: str,
+        task_group_id: str,
+        template: str,
+        state: dict[str, Any],
+        fixed_outcome: dict[str, Any],
+        candidate_outcome: dict[str, Any],
+        repeat_id: int = 0,
+        task_limit: int | None = None,
+        has_new_failure: bool | None = None,
+    ) -> dict[str, float]:
+        """采集同一任务在 ``fixed`` 与候选策略下的两次运行结果。
+
+        两份 outcome 支持字段：``passed``、``has_new_failure``/``regression``、
+        ``used_tokens``/``total_tokens``、``task_limit``、``reread_count``。
+        自动按 module-d.md 4.2 的 ``R_ctx`` 公式算分并写入 ``context_pairs``。
+        """
+
+        def _reward(outcome: dict[str, Any]) -> float:
+            limit = outcome.get("task_limit", task_limit or 0) or 0
+            used = outcome.get("used_tokens", outcome.get("total_tokens", 0)) or 0
+            new_failure = outcome.get("has_new_failure", outcome.get("regression", False))
+            return context_reward(
+                passed=bool(outcome.get("passed")),
+                has_new_failure=bool(new_failure),
+                used_tokens=int(used),
+                task_limit=int(limit),
+                reread_count=int(outcome.get("reread_count", 0) or 0),
+            )
+
+        fixed_reward = _reward(fixed_outcome)
+        candidate_reward = _reward(candidate_outcome)
+        if has_new_failure is None:
+            has_new_failure = bool(
+                candidate_outcome.get(
+                    "has_new_failure", candidate_outcome.get("regression", False)
+                )
+            )
+
+        self.add_pair(
+            experiment_id=experiment_id,
+            task_group_id=task_group_id,
+            template=template,
+            state=state,
+            fixed_reward=fixed_reward,
+            candidate_reward=candidate_reward,
+            has_new_failure=bool(has_new_failure),
+            repeat_id=repeat_id,
+        )
+        return {
+            "fixed_reward": fixed_reward,
+            "candidate_reward": candidate_reward,
+            "delta": candidate_reward - fixed_reward,
+        }
+
     def _similar_independent_tasks(
         self,
         template: str,
@@ -334,7 +407,7 @@ class ContextExperimentStore:
     def _bootstrap_ci_lower(
         tasks: Sequence[tuple[float, float, bool]],
         *,
-        repeats: int = 2000,
+        repeats: int = BOOTSTRAP_REPEATS,
         seed: int = 20261222,
     ) -> float:
         if not tasks:
@@ -363,23 +436,24 @@ class ContextExperimentStore:
         }
         best: TemplateEvaluation | None = None
         last_reason = "no_history"
+        # 即使最终回退 fixed，也保留最近一次候选模板的统计量用于审计/可观测。
+        last_stats: tuple[int, float, float] = (0, 0.0, 0.0)
 
         for template in CANDIDATE_TEMPLATES:
             matched = self._similar_independent_tasks(template, state_dict, k)
             if not matched:
                 continue
+            advantage, effective_n, win_rate = self._weighted_stats(matched)
+            last_stats = (len(matched), effective_n, advantage)
             if any(has_fail for _, _, has_fail in matched):
                 last_reason = "new_regression_observed"
                 continue
-            advantage, effective_n, win_rate = self._weighted_stats(matched)
             if effective_n < MIN_EFFECTIVE_N:
                 last_reason = "effective_sample_size_insufficient"
                 continue
-            if advantage <= MIN_ADVANTAGE:
-                last_reason = "advantage_insufficient"
-                continue
-            if win_rate <= 0.50:
-                last_reason = "win_rate_insufficient"
+            # 第 4 关：收益与胜率双达标（任一不足都回退，原因合并记录）。
+            if advantage <= MIN_ADVANTAGE or win_rate <= MIN_WIN_RATE:
+                last_reason = "advantage_or_win_rate_insufficient"
                 continue
             if self._bootstrap_ci_lower(matched) <= 0.0:
                 last_reason = "confidence_interval_includes_zero"
@@ -388,23 +462,44 @@ class ContextExperimentStore:
             if best is None or cand.advantage > best.advantage:
                 best = cand
 
-        return best or TemplateEvaluation(reason=last_reason)
+        if best is not None:
+            return best
+        tasks, effective_n, advantage = last_stats
+        return TemplateEvaluation(
+            template="fixed",
+            independent_tasks=tasks,
+            effective_n=effective_n,
+            advantage=advantage,
+            reason=last_reason,
+        )
 
     def close(self) -> None:
         self.db.close()
 
 
 class LearnedContextStrategy:
-    """实现 domain.ports.ContextStrategyPort，将历史经验策略无缝桥接到 ContextBuilder。"""
+    """实现 domain.ports.ContextStrategyPort，将历史经验策略无缝桥接到 ContextBuilder。
+
+    安全保证：
+    - 五重统计门控任一未过都回退 ``fixed`` 并记录 ``fallback_reason``；
+    - 策略被 ``LearningPolicy`` 关闭、在线切换未开启或经验库异常时，无感回退 ``fixed``；
+    - 每次决策（含回退）都向 ``InterventionLog`` 写入 ``context_strategy`` 审计记录。
+    """
 
     def __init__(
         self,
         store: ContextExperimentStore | None,
         *,
         allow_online_switch: bool = False,
+        audit: InterventionLog | None = None,
+        policy: LearningPolicy | None = None,
+        session_id: str = "",
     ):
         self.store = store
         self.allow_online_switch = allow_online_switch
+        self.audit = audit
+        self.policy = policy
+        self.session_id = session_id
         self._delegates: dict[str, ContextStrategyPort] = {
             "fixed": FixedStrategy(),
             "error_first": ErrorFirstStrategy(),
@@ -415,25 +510,99 @@ class LearnedContextStrategy:
     def name(self) -> str:
         return "jitrl_learned"
 
+    def _audit(
+        self,
+        *,
+        step: int,
+        intervened: bool,
+        reason: str,
+        evaluation: TemplateEvaluation | None = None,
+        before: tuple[str, ...] = (),
+        after: tuple[str, ...] = (),
+    ) -> None:
+        if self.audit is None:
+            return
+        scores = {"advantage": round(evaluation.advantage, 4)} if evaluation is not None else {}
+        try:
+            self.audit.record(
+                InterventionRecord(
+                    session_id=self.session_id or "",
+                    step=step,
+                    stage=STAGE_CONTEXT,
+                    intervened=intervened,
+                    reason=reason,
+                    matched_episodes=evaluation.independent_tasks if evaluation is not None else 0,
+                    scores=scores,
+                    before_order=tuple(before),
+                    after_order=tuple(after),
+                )
+            )
+        except sqlite3.Error:
+            # 审计账本损坏/关闭永远不能影响上下文决策主流程。
+            pass
+
     def decide(self, state: ContextState, candidates: Sequence[CandidateBlock]) -> StrategyDecision:
-        if not self.allow_online_switch or self.store is None:
+        before = tuple(getattr(c, "id", str(index)) for index, c in enumerate(candidates))
+
+        def fixed_fallback(reason: str, *, evaluation: TemplateEvaluation | None = None) -> StrategyDecision:
             base = self._delegates["fixed"].decide(state, candidates)
+            after = base.ordered_candidate_ids
+            self._audit(
+                step=0,
+                intervened=False,
+                reason=reason,
+                evaluation=evaluation,
+                before=before,
+                after=after,
+            )
             return StrategyDecision(
                 strategy_name="fixed",
-                ordered_candidate_ids=base.ordered_candidate_ids,
-                fallback_reason="online_switch_disabled",
+                ordered_candidate_ids=after,
+                fallback_reason=reason,
+                metadata=(
+                    {
+                        "independent_tasks": evaluation.independent_tasks,
+                        "effective_n": round(evaluation.effective_n, 3),
+                        "advantage": round(evaluation.advantage, 4),
+                    }
+                    if evaluation is not None
+                    else {}
+                ),
             )
-        evaluation = self.store.evaluate_best_template(state)
-        delegate = self._delegates.get(evaluation.template, self._delegates["fixed"])
-        chosen = delegate.decide(state, candidates)
-        return StrategyDecision(
+
+        if self.policy is not None and not self.policy.context_enabled:
+            return fixed_fallback(REASON_POLICY_DISABLED)
+
+        if not self.allow_online_switch or self.store is None:
+            return fixed_fallback(REASON_ONLINE_SWITCH_DISABLED)
+
+        try:
+            evaluation = self.store.evaluate_best_template(state)
+            delegate = self._delegates.get(evaluation.template, self._delegates["fixed"])
+            chosen = delegate.decide(state, candidates)
+        except (sqlite3.Error, OSError, ValueError, RuntimeError, TypeError):
+            # 经验库损坏/锁定/查询异常绝不阻塞主流程，安全回退固定策略。
+            return fixed_fallback(REASON_STORE_ERROR)
+
+        accepted = evaluation.reason == "accepted"
+        switched = accepted and chosen.strategy_name != "fixed"
+        decision = StrategyDecision(
             strategy_name=chosen.strategy_name,
             ordered_candidate_ids=chosen.ordered_candidate_ids,
             prefer_compact_first_ids=chosen.prefer_compact_first_ids,
-            fallback_reason="" if evaluation.reason == "accepted" else evaluation.reason,
+            fallback_reason="" if accepted else evaluation.reason,
             metadata={
                 "independent_tasks": evaluation.independent_tasks,
                 "effective_n": round(evaluation.effective_n, 3),
                 "advantage": round(evaluation.advantage, 4),
             },
         )
+        self._audit(
+            step=0,
+            intervened=switched,
+            reason=REASON_ADVANTAGE_MATCHED if switched else evaluation.reason,
+            evaluation=evaluation,
+            before=before,
+            after=decision.ordered_candidate_ids,
+        )
+        return decision
