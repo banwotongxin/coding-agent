@@ -1,4 +1,10 @@
 """公共领域内核：坐标契约、分层异常、事件定义与跨模块端口协议。"""
+from .context import (
+    DEFAULT_TENANT_ID,
+    DEFAULT_USER_ID,
+    RequestContext,
+    compute_scoped_project_hash,
+)
 from .coordinates import (
     ChunkRef,
     FileSnapshot,
@@ -53,6 +59,10 @@ __all__ = [
     "BudgetConstraintError",
     "CandidateBlock",
     "ChunkRef",
+    "DEFAULT_TENANT_ID",
+    "DEFAULT_USER_ID",
+    "RequestContext",
+    "compute_scoped_project_hash",
     "ContextDecisionTrace",
     "ContextOverflow",
     "ContextOverflowError",

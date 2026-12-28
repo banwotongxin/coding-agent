@@ -586,19 +586,17 @@ class Store:
         path: str | Path | None = None,
         *,
         policy: LearningPolicy | None = None,
+        tenant_id: str = "local",
     ):
-        if path is None:
-            path = Path.home() / ".jitcode" / "memory.sqlite3"
-        if str(path) != ":memory:":
-            resolved = Path(path).expanduser()
-            resolved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            self.db = sqlite3.connect(str(resolved))
-        else:
-            self.db = sqlite3.connect(":memory:")
-        self.project = compute_project_hash(root)
+        from ..storage import Database
+
+        self.tenant_id = tenant_id
+        self.database = Database(path)
+        self.db = self.database.conn
+        self.project = compute_project_hash(root, tenant_id=self.tenant_id)
         self.policy = policy or LearningPolicy.from_env()
         self.audit = InterventionLog(self.db)
-        self.sessions = SessionStore(root, db=self.db)
+        self.sessions = SessionStore(root, database=self.database, tenant_id=self.tenant_id)
         self.experience = ActionExperienceStore(
             self.project,
             self.db,

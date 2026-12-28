@@ -16,5 +16,9 @@ EVENT_TASK_FINISHED = "task.finished"
 EVENT_SUBAGENT_STARTED = "subagent.started"
 EVENT_SUBAGENT_TOOL = "subagent.tool"
 EVENT_SUBAGENT_COMPLETED = "subagent.completed"
+EVENT_CLARIFICATION_REQUIRED = "clarification.required"
+EVENT_APPROVAL_REQUIRED = "approval.required"
+EVENT_TASK_QUEUED = "task.queued"
+EVENT_TASK_SUMMARY = "task.summary"
 
 EventCallback = Callable[..., None]

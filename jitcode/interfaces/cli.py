@@ -124,6 +124,12 @@ def main() -> int:
     parser.add_argument("--no-memory", action="store_true", help="禁用跨任务经验检索和学习，保留会话")
     parser.add_argument("--steps", type=int, default=32, help="最大工具调用次数")
     parser.add_argument("--rpc", action="store_true", help="使用 IDE 通信协议")
+    parser.add_argument("--serve-http", action="store_true", help="启动云端就绪的 /v1 REST + SSE HTTP 服务")
+    parser.add_argument("--host", default="127.0.0.1", help="HTTP 服务监听地址")
+    parser.add_argument("--port", type=int, default=8765, help="HTTP 服务监听端口")
+    parser.add_argument("--config", type=Path, help="显式指定全局 JSON 配置文件路径")
+    parser.add_argument("--db-path", type=str, help="覆盖 SQLite 数据库路径")
+    parser.add_argument("--trace-dir", type=str, help="启用脱敏 JSONL 轨迹导出目录")
     parser.add_argument("--env-file", type=Path, help="显式指定可信的模型配置文件，不自动读取工作区配置")
     args = parser.parse_args()
     if args.env_file:
@@ -131,6 +137,33 @@ def main() -> int:
             load_trusted_env_file(args.env_file)
         except (OSError, UnicodeError) as exc:
             parser.error(str(exc))
+    if args.serve_http:
+        from ..backend import TaskService, create_http_server
+        from ..config import ConfigProvider
+
+        provider = ConfigProvider(
+            args.root,
+            global_path=args.config,
+            cli_overrides={
+                "steps": args.steps,
+                "readonly": True if args.readonly else None,
+                "learning": False if args.no_memory else None,
+                "db_path": args.db_path,
+                "trace_dir": args.trace_dir,
+                "trace_enabled": True if args.trace_dir else None,
+            },
+        )
+        service = TaskService(args.root, config_provider=provider)
+        server = create_http_server(args.host, args.port, service)
+        print(f"JitCode HTTP API listening on http://{args.host}:{args.port}/v1", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.server_close()
+            service.close()
+        return 0
     if args.rpc:
         from .rpc_server import serve
 
