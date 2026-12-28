@@ -4,12 +4,21 @@ from __future__ import annotations
 import json
 import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from .auth import AuthError, AuthProvider, LocalAuthProvider
 from .protocol import API_VERSION, ProtocolError
 from .service import TaskService
+
+_WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+_STATIC_ASSETS: dict[str, tuple[str, str]] = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+}
 
 _RUN_RE = re.compile(r"^/v1/tasks/([^/]+)$")
 _RUN_CANCEL_RE = re.compile(r"^/v1/tasks/([^/]+)/cancel$")
@@ -53,6 +62,33 @@ def create_http_server(
             self.end_headers()
             self.wfile.write(raw)
 
+        def _send_bytes(self, status: int, data: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _try_serve_static(self, method: str, path: str) -> bool:
+            if method != "GET":
+                return False
+            asset = _STATIC_ASSETS.get(path)
+            if asset is None:
+                return False
+            filename, content_type = asset
+            target = (_WEB_DIR / filename).resolve()
+            try:
+                target.relative_to(_WEB_DIR.resolve())
+            except ValueError:
+                self._send_json(404, {"error": f"未找到资源: {path}"})
+                return True
+            if not target.is_file():
+                self._send_json(404, {"error": f"静态资源缺失: {filename}"})
+                return True
+            self._send_bytes(200, target.read_bytes(), content_type)
+            return True
+
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or "0")
             if length == 0:
@@ -80,10 +116,13 @@ def create_http_server(
             seq = last_event_id
             while True:
                 events, closed = stream.wait_next(after_seq=seq, timeout=5.0)
-                for ev in events:
-                    seq = ev.seq
-                    self.wfile.write(ev.to_sse().encode("utf-8"))
-                    self.wfile.flush()
+                try:
+                    for ev in events:
+                        seq = ev.seq
+                        self.wfile.write(ev.to_sse().encode("utf-8"))
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
                 if closed:
                     break
 
@@ -92,6 +131,8 @@ def create_http_server(
             path = parsed.path
             qs = parse_qs(parsed.query)
             try:
+                if self._try_serve_static(method, path):
+                    return
                 if method == "GET" and path == f"/{API_VERSION}/health":
                     self._send_json(200, service.health())
                     return
@@ -222,10 +263,32 @@ def create_http_server(
 def create_fastapi_app(service: TaskService, *, auth: AuthProvider | None = None):
     """可选云端 FastAPI 适配器（仅在安装 fastapi 时使用，保持核心零依赖）。"""
     from fastapi import Depends, FastAPI, Header, HTTPException, Request  # type: ignore
-    from fastapi.responses import PlainTextResponse, StreamingResponse  # type: ignore
+    from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse  # type: ignore
 
     auth_provider = auth or LocalAuthProvider(allow_training=service.settings().allow_training)
     app = FastAPI(title="JitCode Cloud API", version="1.1.0")
+
+    def _static_response(filename: str, media_type: str):
+        target = (_WEB_DIR / filename).resolve()
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail=f"静态资源缺失: {filename}")
+        return FileResponse(target, media_type=media_type)
+
+    @app.get("/", include_in_schema=False)
+    def web_index():
+        return _static_response("index.html", "text/html; charset=utf-8")
+
+    @app.get("/index.html", include_in_schema=False)
+    def web_index_html():
+        return _static_response("index.html", "text/html; charset=utf-8")
+
+    @app.get("/styles.css", include_in_schema=False)
+    def web_styles():
+        return _static_response("styles.css", "text/css; charset=utf-8")
+
+    @app.get("/app.js", include_in_schema=False)
+    def web_app_js():
+        return _static_response("app.js", "application/javascript; charset=utf-8")
 
     def get_ctx(request: Request):
         try:

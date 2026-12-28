@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JitCode 工作台</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">JC</span>
+        <div class="brand-meta">
+          <div class="brand-name">JitCode</div>
+          <div class="brand-sub" id="health-label">连接中…</div>
+        </div>
+        <button class="icon-btn" id="open-settings" type="button" title="连接与鉴权设置" aria-label="连接与鉴权设置">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+      </div>
+
+      <button class="primary-btn new-task-btn" id="new-session-btn" type="button">
+        <span>+ 新建会话</span>
+      </button>
+
+      <div class="search-wrap">
+        <input id="session-search" type="search" placeholder="搜索会话标题或内容" autocomplete="off">
+      </div>
+
+      <div class="filter-row" role="group" aria-label="按状态筛选会话">
+        <button class="chip active" data-filter="" type="button">全部</button>
+        <button class="chip" data-filter="completed" type="button">已验证</button>
+        <button class="chip" data-filter="blocked" type="button">受阻</button>
+        <button class="chip" data-filter="unverified" type="button">未验证</button>
+      </div>
+
+      <nav class="session-list" id="session-list" aria-label="历史会话"></nav>
+
+      <div class="sidebar-footer">
+        <div class="usage-line">
+          <span>累计 Token</span>
+          <strong id="lifetime-tokens">0</strong>
+        </div>
+        <div class="usage-line">
+          <span>策略版本</span>
+          <strong id="policy-version">-</strong>
+        </div>
+      </div>
+    </aside>
+
+    <main class="workspace">
+      <header class="topbar">
+        <button class="icon-btn mobile-only" id="toggle-sidebar" type="button" aria-label="展开会话列表">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="topbar-title-group">
+          <h1 class="topbar-title" id="session-title">新会话</h1>
+          <span class="status-badge" id="status-badge" data-status="idle">待命</span>
+        </div>
+        <div class="topbar-actions">
+          <button class="ghost-btn" id="refresh-diff-btn" type="button" disabled>查看差异</button>
+          <button class="ghost-btn danger-text" id="revert-btn" type="button" disabled>撤销改动</button>
+          <button class="ghost-btn danger-text" id="cancel-btn" type="button" hidden>取消任务</button>
+          <button class="icon-btn mobile-only" id="toggle-inspector" type="button" aria-label="展开右侧面板">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="stream" id="stream" aria-live="polite">
+        <div class="empty-state" id="empty-state">
+          <h2>把任务交给 JitCode</h2>
+          <p>支持流式输出、实时工具轨迹、并发只读子智能体、人工审批与一键撤销改动。输入需求即可开始。</p>
+          <div class="starter-list">
+            <button class="starter" type="button" data-prompt="解释这个仓库的整体模块架构和一次任务的调用链路" data-readonly="true">解释仓库架构与调用链路（只读）</button>
+            <button class="starter" type="button" data-prompt="检查当前工作区最近的改动或潜在风险，并给出改进建议" data-readonly="true">审查代码潜在风险（只读）</button>
+            <button class="starter" type="button" data-prompt="运行测试并修复发现的失败用例" data-readonly="false">运行测试并修复失败</button>
+          </div>
+        </div>
+      </section>
+
+      <form class="composer" id="composer">
+        <div class="composer-box">
+          <textarea id="prompt-input" rows="2" placeholder="描述你想完成的任务（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="composer-bar">
+            <label class="toggle">
+              <input type="checkbox" id="readonly-toggle">
+              <span>只读分析</span>
+            </label>
+            <div class="composer-right">
+              <span class="composer-hint" id="composer-hint"></span>
+              <button class="primary-btn" id="send-btn" type="submit">发送任务</button>
+            </div>
+          </div>
+        </div>
+      </form>
+    </main>
+
+    <aside class="inspector" id="inspector">
+      <div class="tabs" role="tablist">
+        <button class="tab active" role="tab" data-tab="plan" type="button">计划</button>
+        <button class="tab" role="tab" data-tab="diff" type="button">差异</button>
+        <button class="tab" role="tab" data-tab="runs" type="button">运行记录</button>
+        <button class="tab" role="tab" data-tab="feedback" type="button">反馈</button>
+      </div>
+
+      <div class="tab-panel active" id="panel-plan" role="tabpanel">
+        <div class="panel-empty">任务创建计划后将在这里显示实时进度。</div>
+      </div>
+
+      <div class="tab-panel" id="panel-diff" role="tabpanel">
+        <div class="panel-empty">暂无文件变更。</div>
+      </div>
+
+      <div class="tab-panel" id="panel-runs" role="tabpanel">
+        <div class="panel-empty">暂无运行记录。</div>
+      </div>
+
+      <div class="tab-panel" id="panel-feedback" role="tabpanel">
+        <p class="panel-note">反馈会关联到当前运行记录，用于后续离线归因与自迭代评估。</p>
+        <div class="fb-group" role="group" aria-label="快捷反馈">
+          <button class="ghost-btn fb-btn" data-kind="accept" type="button">采纳</button>
+          <button class="ghost-btn fb-btn" data-kind="reject" type="button">拒绝</button>
+          <button class="ghost-btn fb-btn" data-kind="undo" type="button">已撤销</button>
+        </div>
+        <label class="field-label" for="fb-score">评分（1–5，可选）</label>
+        <input id="fb-score" type="number" min="1" max="5" step="1" placeholder="留空表示不打分">
+        <label class="field-label" for="fb-comment">补充说明</label>
+        <textarea id="fb-comment" rows="3" placeholder="哪里做得好，或哪里需要改进？"></textarea>
+        <button class="primary-btn full-width" id="fb-submit" type="button" disabled>提交反馈</button>
+        <div class="fb-status" id="fb-status"></div>
+      </div>
+    </aside>
+  </div>
+
+  <dialog class="modal" id="settings-dialog">
+    <form method="dialog" class="modal-body" id="settings-form">
+      <h3>连接与鉴权设置</h3>
+      <label class="field-label" for="cfg-token">Bearer JWT 或 API Key（仅保存在当前浏览器）</label>
+      <input id="cfg-token" type="password" placeholder="本地模式可留空" autocomplete="off">
+      <div class="cfg-kv" id="config-summary"></div>
+      <div class="modal-actions">
+        <button class="ghost-btn" id="clear-token-btn" type="button">清除凭据</button>
+        <button class="ghost-btn" id="close-settings-btn" type="button">取消</button>
+        <button class="primary-btn" value="save" type="submit">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

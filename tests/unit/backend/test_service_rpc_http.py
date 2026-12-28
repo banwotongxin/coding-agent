@@ -223,6 +223,25 @@ class BackendServiceTests(unittest.TestCase):
         tok = encode_hs256_jwt({"tenant_id": "t_http", "sub": "u_http", "exp": time.time() + 60}, secret)
         headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
         try:
+            # 静态前端资源无需鉴权即可加载，且禁止路径穿越。
+            with urllib.request.urlopen(f"{base}/", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/html", resp.headers.get("Content-Type", ""))
+                self.assertIn("JitCode", resp.read().decode("utf-8"))
+            with urllib.request.urlopen(f"{base}/styles.css", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("text/css", resp.headers.get("Content-Type", ""))
+            with urllib.request.urlopen(f"{base}/app.js", timeout=3) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertIn("javascript", resp.headers.get("Content-Type", ""))
+            with self.assertRaises(urllib.error.HTTPError) as traversal_err:
+                urllib.request.urlopen(f"{base}/../models.py", timeout=3)
+            self.assertEqual(traversal_err.exception.code, 401)
+            traversal_req = urllib.request.Request(f"{base}/../models.py", headers=headers)
+            with self.assertRaises(urllib.error.HTTPError) as traversal_auth_err:
+                urllib.request.urlopen(traversal_req, timeout=3)
+            self.assertEqual(traversal_auth_err.exception.code, 404)
+
             with urllib.request.urlopen(f"{base}/v1/health", timeout=3) as resp:
                 self.assertTrue(json.loads(resp.read())["ok"])
 
